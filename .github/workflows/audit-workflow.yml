@@ -63,12 +63,17 @@ jobs:
             
             # Fetch the template content
             if [ "$VERBOSE" = "true" ]; then echo "Fetching workflow template from repo-template..."; fi
-            TEMPLATE_CONTENT=$(gh api repos/$ORG_NAME/repo-template/contents/.github/workflows/mirror.yml --jq '.content')
+            TEMPLATE_CONTENT=$(gh api repos/$ORG_NAME/repo-templates/contents/.github/workflows/mirror.yml --jq '.content')
             
             if [ -z "$TEMPLATE_CONTENT" ]; then
               echo "❌ Failed to fetch workflow template"
               continue
             fi
+            
+            # Decode and replace placeholder with actual org name
+            TEMPLATE_DECODED=$(echo "$TEMPLATE_CONTENT" | base64 -d)
+            TEMPLATE_UPDATED=$(echo "$TEMPLATE_DECODED" | sed "s|https://github.com/dmx-d|$ORG_NAME|g")
+            TEMPLATE_CONTENT=$(echo "$TEMPLATE_UPDATED" | base64)
             
             # Check if the mirror workflow exists
             EXISTING_FILE=$(gh api repos/$ORG_NAME/$repo/contents/.github/workflows/mirror.yml 2>&1) || true
