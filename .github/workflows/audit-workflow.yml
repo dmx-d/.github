@@ -1,0 +1,135 @@
+name: Audit Mirror Workflow Across All Repos
+
+on:
+  schedule:
+    - cron: '0 0 * * *'  # Run daily at midnight
+  workflow_dispatch:  # Allow manual trigger
+    inputs:
+      verbose:
+        description: 'Enable verbose logging'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+
+jobs:
+  audit-repos:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check and add mirror workflow to repositories
+        env:
+          GH_TOKEN: ${{ secrets.ORG_ADMIN_PAT }}  # Use the PAT instead of GITHUB_TOKEN
+          VERBOSE: ${{ github.event.inputs.verbose || 'false' }}
+          ORG_NAME: ${{ github.repository_owner }}
+        run: |
+          set +e  # Don't exit on error
+          echo "Starting audit of repositories in $ORG_NAME organization"
+          if [ "$VERBOSE" = "true" ]; then echo "Verbose logging enabled"; fi
+          
+          # List all repositories in the organization
+          REPOS=$(gh repo list $ORG_NAME --json name -q '.[].name')
+          
+          
+          REPO_COUNT=$(echo "$REPOS" | wc -l)
+          echo "Found $REPO_COUNT repositories to audit"
+          echo "Repository names: $REPOS"
+          if [ "$VERBOSE" = "true" ]; then echo "Repositories: $REPOS"; fi
+          
+          PROCESSED=0
+          SKIPPED=0
+          ADDED=0
+          EXISTING=0
+          UPDATED=0
+          
+          while read repo; do
+            echo "=== Checking repository: $repo ==="
+            
+            # Skip empty lines
+            if [ -z "$repo" ]; then
+              continue
+            fi
+            
+            # Skip the .github repository itself
+            if [ "$repo" = ".github" ]; then
+              echo "Skipping .github repository"
+              SKIPPED=$((SKIPPED + 1))
+              continue
+            fi
+            
+            if [ "$VERBOSE" = "true" ]; then echo "Querying API for mirror workflow in $repo..."; fi
+            
+            # Fetch the template content
+            if [ "$VERBOSE" = "true" ]; then echo "Fetching workflow template from repo-template..."; fi
+            TEMPLATE_CONTENT=$(gh api repos/$ORG_NAME/repo-template/contents/.github/workflows/mirror.yml --jq '.content')
+            
+            if [ -z "$TEMPLATE_CONTENT" ]; then
+              echo "❌ Failed to fetch workflow template"
+              continue
+            fi
+            
+            # Check if the mirror workflow exists
+            EXISTING_FILE=$(gh api repos/$ORG_NAME/$repo/contents/.github/workflows/mirror.yml 2>&1) || true
+            
+            if echo "$EXISTING_FILE" | grep -q "Not Found"; then
+              echo "Mirror workflow not found in $repo. Adding it now..."
+              
+              if [ "$VERBOSE" = "true" ]; then echo "Template fetched, pushing to $repo..."; fi
+              # Add the workflow to the repository
+              RESULT=$(gh api repos/$ORG_NAME/$repo/contents/.github/workflows/mirror.yml \
+                -X PUT \
+                -f message="Add mirroring workflow" \
+                -f content="$TEMPLATE_CONTENT" 2>&1)
+              
+              if [ $? -eq 0 ]; then
+                echo "✓ Successfully added mirror workflow to $repo"
+                ADDED=$((ADDED + 1))
+              else
+                echo "❌ Failed to add mirror workflow to $repo"
+                if [ "$VERBOSE" = "true" ]; then echo "Error: $RESULT"; fi
+              fi
+            else
+              # File exists, check if content matches
+              EXISTING_CONTENT=$(echo "$EXISTING_FILE" | jq -r '.content')
+              
+              if [ "$EXISTING_CONTENT" = "$TEMPLATE_CONTENT" ]; then
+                echo "✓ Mirror workflow already exists and is up to date in $repo"
+                EXISTING=$((EXISTING + 1))
+              else
+                echo "⚠ Mirror workflow exists but differs from template in $repo. Updating..."
+                FILE_SHA=$(echo "$EXISTING_FILE" | jq -r '.sha')
+                
+                if [ "$VERBOSE" = "true" ]; then echo "Updating file with SHA: $FILE_SHA"; fi
+                
+                RESULT=$(gh api repos/$ORG_NAME/$repo/contents/.github/workflows/mirror.yml \
+                  -X PUT \
+                  -f message="Update mirroring workflow to match template" \
+                  -f content="$TEMPLATE_CONTENT" \
+                  -f sha="$FILE_SHA" 2>&1)
+                
+                if [ $? -eq 0 ]; then
+                  echo "✓ Successfully updated mirror workflow in $repo"
+                  UPDATED=$((UPDATED + 1))
+                else
+                  echo "❌ Failed to update mirror workflow in $repo"
+                  if [ "$VERBOSE" = "true" ]; then echo "Error: $RESULT"; fi
+                fi
+              fi
+            fi
+            
+            PROCESSED=$((PROCESSED + 1))
+            if [ "$VERBOSE" = "true" ]; then echo "Progress: $PROCESSED/$REPO_COUNT repositories processed"; fi
+          done <<< "$REPOS"
+          
+          echo ""
+          echo "=== Audit Summary ==="
+          echo "Total repositories: $REPO_COUNT"
+          echo "Processed: $PROCESSED"
+          echo "Skipped: $SKIPPED"
+          echo "Workflows added: $ADDED"
+          echo "Workflows updated: $UPDATED"
+          echo "Workflows already present: $EXISTING"
+          
+          exit 0
